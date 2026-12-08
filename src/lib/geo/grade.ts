@@ -5,7 +5,7 @@ import { satelliteLift, type SatelliteStatus } from "./satellite";
 export type Confidence = "high" | "medium" | "low";
 
 export interface CandidatePoint {
-  source: "osm_match" | "google_match" | "nominatim" | "maptiler_geocode" | "arcgis_geocode" | "google_geocode" | "village_centroid";
+  source: "osm_match" | "google_match" | "nominatim" | "maptiler_geocode" | "arcgis_geocode" | "google_geocode" | "village_centroid" | "ward_centroid";
   lat: number;
   lng: number;
   /** inside the registered ward (null when there is no boundary to test) */
@@ -36,6 +36,8 @@ export interface GradeInput {
   geocode: CandidatePoint | null;
   /** the centre of the village polygon named in the HFR record */
   villageCentroid?: CandidatePoint | null;
+  /** a point inside the HFR ward's polygon (used when there is no village centre) */
+  wardCentroid?: CandidatePoint | null;
   review: { lat: number | null; lng: number | null; decision: string } | null;
 }
 
@@ -51,8 +53,10 @@ export interface GradeResult {
  *  high   – HFR point inside its ward AND a name match within MATCH_DISTANCE_M, 1 km (or a reviewer confirmed it)
  *  medium – inside its ward with a name match 1–3.5 km away (MEDIUM_DISTANCE_M), OR a replacement point found inside the ward
  *  low    – everything else: no name match within 3.5 km, outside its ward or council, or unusable point
- * A facility with no usable point gets the centre of its HFR village: medium, because it is in the right village even if not on the building.
- * The village centre is the only stand-in: with no village to use, the facility gets no point (never a ward or council centre).
+ * When the HFR point is unusable, outside its council, or outside its ward (and no close name match vouches for it), and no
+ * replacement point was found, the facility is moved automatically to a stand-in: the centre of its HFR village (medium), else a
+ * point inside its ward (low). A point outside its council with neither gets no point at all. These moves are applied straight away
+ * and wait for a manager's approval (see PENDING_CORRECTION), so the data gets cleaner without blocking on review.
  * The HFR coordinates themselves are never modified; `final` is a separate corrected set.
  * `adjustGrade` then applies the village, geocoder and shared-point evidence.
  */
@@ -76,7 +80,7 @@ export function grade(i: GradeInput): GradeResult {
           return { confidence: "medium", final: { lat: alt.lat, lng: alt.lng }, geocodeSource: alt.source, notes };
         }
       }
-      return { confidence: "low", final: i.hfrPoint, geocodeSource: "hfr", notes };
+      return standIn(i, notes) ?? { confidence: "low", final: null, geocodeSource: null, notes: [...notes, "no point inside the council: left without a point until reviewed"] };
     }
     if (i.hfrOutsideVillage) {
       notes.push("HFR point is outside its registered village");
@@ -110,6 +114,11 @@ export function grade(i: GradeInput): GradeResult {
           return { confidence: "medium", final: { lat: alt.lat, lng: alt.lng }, geocodeSource: alt.source, notes };
         }
       }
+      // A close name match is independent evidence the HFR point is right (ward files are dated), so it is kept.
+      if (!closeMatch) {
+        const moved = standIn(i, notes);
+        if (moved) return moved;
+      }
       return { confidence: "low", final: i.hfrPoint, geocodeSource: "hfr", notes };
     }
     notes.push("no ward boundary to check against");
@@ -130,11 +139,28 @@ export function grade(i: GradeInput): GradeResult {
       return { confidence: conf, final: { lat: alt.lat, lng: alt.lng }, geocodeSource: alt.source, notes };
     }
   }
+  return standIn(i, notes) ?? { confidence: "low", final: null, geocodeSource: null, notes };
+}
+
+/** The village centre (medium), else a point inside the ward (low); null when neither is available. */
+function standIn(i: GradeInput, notes: string[]): GradeResult | null {
   if (i.villageCentroid) {
-    notes.push("centre of the HFR village used as a stand-in (inside the right village, not on the building)");
-    return { confidence: "medium", final: { lat: i.villageCentroid.lat, lng: i.villageCentroid.lng }, geocodeSource: "village_centroid", notes };
+    return {
+      confidence: "medium",
+      final: { lat: i.villageCentroid.lat, lng: i.villageCentroid.lng },
+      geocodeSource: "village_centroid",
+      notes: [...notes, "centre of the HFR village used as a stand-in (inside the right village, not on the building)"],
+    };
   }
-  return { confidence: "low", final: null, geocodeSource: null, notes };
+  if (i.wardCentroid) {
+    return {
+      confidence: "low",
+      final: { lat: i.wardCentroid.lat, lng: i.wardCentroid.lng },
+      geocodeSource: "ward_centroid",
+      notes: [...notes, "a point inside the HFR ward used as a stand-in (no village to place it in)"],
+    };
+  }
+  return null;
 }
 
 export interface GradeEvidence {

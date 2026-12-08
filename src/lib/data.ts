@@ -24,10 +24,11 @@ export function readFilters(sp: Record<string, string | string[] | undefined> | 
 
 /**
  * A corrected point nobody has approved yet: the pipeline chose a point that differs from the HFR one
- * (geocoder, name match or swap fix, not the ward-centre stand-in) and no reviewer decision exists. Uses aliases f and g.
+ * (geocoder, name match, swap fix, or a village / ward centre stand-in) and no reviewer decision exists. The corrected point is
+ * already in use everywhere; approving it only records that a manager accepts it. Uses aliases f and g.
  */
 export const PENDING_CORRECTION = sql`(
-  f.removed_at IS NULL AND g.final_lat IS NOT NULL AND coalesce(g.geocode_source, '') NOT IN ('review', 'ward_centroid', 'village_centroid', 'council_centroid')
+  f.removed_at IS NULL AND g.final_lat IS NOT NULL AND coalesce(g.geocode_source, '') <> 'review'
   AND (f.hfr_lat IS NULL OR f.hfr_lng IS NULL OR abs(g.final_lat - f.hfr_lat) > 0.000001 OR abs(g.final_lng - f.hfr_lng) > 0.000001)
   AND NOT EXISTS (SELECT 1 FROM review_decisions rd WHERE rd.facility_code = f.facility_code)
 )`;
@@ -98,6 +99,10 @@ export function whereFor(f: Filters): SQL {
       break;
     case "shared_point":
       parts.push(sql`'shared_point' = ANY(g.sanity_flags)`);
+      break;
+    case "auto_corrected":
+    case "outside_council":
+      parts.push(sql`${f.issue} = ANY(g.sanity_flags)`);
       break;
     case "shared_after_geocoding":
       parts.push(sql`'shared_after_geocoding' = ANY(g.sanity_flags)`);

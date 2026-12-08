@@ -119,10 +119,27 @@ describe("grade: council, weak names, stand-ins", () => {
     const r = grade({ ...base, nearMatch: { source: "osm", score: 100, distanceM: 100, weak: true } });
     expect(r.confidence).toBe("medium");
   });
-  it("low when the HFR point is outside its council", () => {
+  it("a point outside its council with nothing to replace it is dropped (low, no point)", () => {
     const r = grade({ ...base, hfrOutsideCouncil: true, nearMatch: { source: "osm", score: 92, distanceM: 100 } });
-    expect(r.confidence).toBe("low");
-    expect(r.final).toEqual(base.hfrPoint);
+    expect(r).toMatchObject({ confidence: "low", final: null, geocodeSource: null });
+  });
+  it("a point outside its council moves to the village centre, else into the ward", () => {
+    const village = { source: "village_centroid" as const, lat: -6.4, lng: 35.0, inWard: true, inVillage: true };
+    const ward = { source: "ward_centroid" as const, lat: -6.45, lng: 35.05, inWard: true };
+    expect(grade({ ...base, hfrOutsideCouncil: true, villageCentroid: village, wardCentroid: ward })).toMatchObject({
+      confidence: "medium",
+      geocodeSource: "village_centroid",
+      final: { lat: -6.4, lng: 35.0 },
+    });
+    expect(grade({ ...base, hfrOutsideCouncil: true, wardCentroid: ward })).toMatchObject({ confidence: "low", geocodeSource: "ward_centroid" });
+  });
+  it("a point outside its ward moves to a stand-in unless a close name match vouches for it", () => {
+    const ward = { source: "ward_centroid" as const, lat: -6.45, lng: 35.05, inWard: true };
+    expect(grade({ ...base, inWard: false, wardCentroid: ward })).toMatchObject({ confidence: "low", geocodeSource: "ward_centroid" });
+    expect(grade({ ...base, inWard: false, wardCentroid: ward, nearMatch: { source: "osm", score: 92, distanceM: 100 } })).toMatchObject({
+      geocodeSource: "hfr",
+      final: base.hfrPoint,
+    });
   });
   it("a geocoded point inside the council replaces a point outside it", () => {
     const r = grade({ ...base, hfrOutsideCouncil: true, geocode: { source: "nominatim", lat: -6.5, lng: 35.2, inWard: true } });

@@ -70,7 +70,8 @@ export async function notifyPendingCorrections(): Promise<ApprovalEmailResult> {
   const html = `
     <div style="font-family:system-ui,sans-serif;max-width:680px">
       <h2 style="margin:0 0 12px">${fresh.toLocaleString("en-US")} corrected location${fresh === 1 ? "" : "s"} need your approval</h2>
-      <p>The pipeline found better coordinates for these health facilities. Nothing changes until someone approves them.
+      <p>The pipeline found better coordinates for these health facilities, or moved a point that was outside its council or ward to the
+      centre of its village or ward. The corrected points are already in use; approving them records that a manager accepts the change.
       ${all?.n && Number(all.n) > fresh ? `In total ${Number(all.n).toLocaleString("en-US")} are waiting.` : ""}</p>
       ${link ? `<p><a href="${link}" style="background:#0f766e;color:#fff;padding:8px 14px;border-radius:6px;text-decoration:none">Review and approve</a></p>` : ""}
       <table style="border-collapse:collapse;font-size:14px" cellspacing="0">
