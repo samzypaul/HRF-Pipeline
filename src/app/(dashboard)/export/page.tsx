@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { q } from "@/lib/db/client";
 import { FilterBar } from "@/components/Filters";
 import { CardHeader, PageHeader, fmt } from "@/components/ui";
-import { climatePredicate, filterOptions, listFacilities, readFilters, whereFor } from "@/lib/data";
+import { POINT_LAT, climatePredicate, filterOptions, listFacilities, readFilters, whereFor } from "@/lib/data";
 import { SERVICES } from "@/lib/climate/catalogue";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +27,7 @@ export default async function ExportPage({ searchParams }: { searchParams: Promi
   const [climate] = await q<{ included: number; no_service: number; closed: number }>(sql`
     SELECT count(*) FILTER (WHERE ${climatePredicate(filters.climate?.startsWith("svc:") || filters.climate?.startsWith("tier:") ? filters.climate : "any")}
                               AND ${operatingOnly ? sql`f.operating_status ILIKE 'operating'` : sql`true`}
-                              AND ${locatedOnly ? sql`coalesce(g.final_lat, f.hfr_lat) IS NOT NULL` : sql`true`})::int included,
+                              AND ${locatedOnly ? sql`${POINT_LAT} IS NOT NULL` : sql`true`})::int included,
            count(*) FILTER (WHERE NOT ${climatePredicate("any")})::int no_service,
            count(*) FILTER (WHERE NOT (f.operating_status ILIKE 'operating'))::int closed
     FROM facilities f LEFT JOIN geo_validation g ON g.facility_code = f.facility_code

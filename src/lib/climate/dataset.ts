@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { q } from "../db/client";
-import { readFilters, whereFor, type Filters } from "../data";
+import { POINT_LAT, POINT_LNG, readFilters, whereFor, type Filters } from "../data";
 import { SERVICES, SERVICE_BY_CODE, TIERS, UNMATCHED } from "./catalogue";
 import { SHARING_STATUS_SQL } from "../geo/shared";
 
@@ -57,7 +57,7 @@ function parts(p: DatasetParams) {
   const where = whereFor({ ...p.filters, climate: undefined });
   const codeList = sql.param(codes);
   const operating = sql`f.operating_status ILIKE 'operating'`;
-  const located = sql`coalesce(g.final_lat, f.hfr_lat) IS NOT NULL`;
+  const located = sql`${POINT_LAT} IS NOT NULL`;
   const hasService = sql`EXISTS (SELECT 1 FROM facility_climate_services cs WHERE cs.facility_code = f.facility_code AND cs.service_code = ANY(${codeList}::text[]))`;
   const included = sql`${hasService} AND ${p.operatingOnly ? operating : sql`true`} AND ${p.locatedOnly ? located : sql`true`}`;
   const from = sql`FROM facilities f LEFT JOIN geo_validation g ON g.facility_code = f.facility_code`;
@@ -84,7 +84,7 @@ export async function buildSheet(name: SheetName, p: DatasetParams): Promise<{ s
                     FROM facility_climate_services cs JOIN fac USING (facility_code) WHERE cs.service_code = ANY(${codeList}::text[]) GROUP BY 1)
             SELECT f.facility_code, f.name AS facility_name, f.facility_type, f.ownership_category, f.ownership_authority, f.region_name AS region,
                    f.district_name AS district, f.council_name AS council, f.ward_name AS ward, f.village_name AS village,
-                   coalesce(g.final_lat, f.hfr_lat) AS latitude, coalesce(g.final_lng, f.hfr_lng) AS longitude,
+                   ${POINT_LAT} AS latitude, ${POINT_LNG} AS longitude,
                    coalesce(g.geocode_source, 'hfr') AS location_source, g.confidence AS location_confidence, f.hfr_lat AS hfr_latitude, f.hfr_lng AS hfr_longitude,
                    coalesce(f.phone_e164, f.phone) AS phone, f.operating_status,
                    coalesce(agg.n, 0) AS climate_service_count, agg.codes AS climate_services, agg.best AS best_priority_tier,

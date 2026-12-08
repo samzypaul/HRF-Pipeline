@@ -1,6 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
 import { q } from "../db/client";
-import { whereFor, type Filters } from "../data";
+import { POINT_LAT, POINT_LNG, whereFor, type Filters } from "../data";
 import { normAdmin } from "../geo/wards";
 import { councilPolygon } from "../geo/council";
 
@@ -130,10 +130,10 @@ export async function renderMapSvg(f: Filters): Promise<{ svg: string; filename:
     FROM c WHERE NOT ST_IsEmpty(geom)`);
   const points = await q<{ lat: number; lng: number; confidence: string | null; inside: boolean }>(sql`
     WITH a AS (SELECT ${area.geom} AS g)
-    SELECT coalesce(g.final_lat, f.hfr_lat) lat, coalesce(g.final_lng, f.hfr_lng) lng, g.confidence,
-           ST_Intersects(a.g, ST_SetSRID(ST_MakePoint(coalesce(g.final_lng, f.hfr_lng), coalesce(g.final_lat, f.hfr_lat)), 4326)) inside
+    SELECT ${POINT_LAT} lat, ${POINT_LNG} lng, g.confidence,
+           ST_Intersects(a.g, ST_SetSRID(ST_MakePoint(${POINT_LNG}, ${POINT_LAT}), 4326)) inside
     FROM facilities f LEFT JOIN geo_validation g ON g.facility_code = f.facility_code, a
-    WHERE ${whereFor(f)} AND coalesce(g.final_lat, f.hfr_lat) IS NOT NULL`);
+    WHERE ${whereFor(f)} AND ${POINT_LAT} IS NOT NULL`);
 
   // Equirectangular projection scaled by the cosine of the middle latitude (fine at Tanzania's size), fitted to the map panel.
   const k = Math.cos((((south + north) / 2) * Math.PI) / 180);

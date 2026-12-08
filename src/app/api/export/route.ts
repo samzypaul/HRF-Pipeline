@@ -198,8 +198,10 @@ export async function GET(req: Request) {
       yield '{"type":"FeatureCollection","features":[';
       let first = true;
       for (const r of rows) {
-        const lat = (r.final_lat ?? r.hfr_lat) as number | null;
-        const lng = (r.final_lng ?? r.hfr_lng) as number | null;
+        // HFR coordinates only for facilities not checked yet (no grade); a point the pipeline rejected stays without geometry.
+        const checked = r.confidence != null;
+        const lat = (checked ? r.final_lat : r.hfr_lat) as number | null;
+        const lng = (checked ? r.final_lng : r.hfr_lng) as number | null;
         const feature = {
           type: "Feature",
           geometry: lat != null && lng != null ? { type: "Point", coordinates: [Number(lng), Number(lat)] } : null,
