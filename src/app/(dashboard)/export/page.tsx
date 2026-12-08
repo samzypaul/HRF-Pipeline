@@ -41,7 +41,10 @@ export default async function ExportPage({ searchParams }: { searchParams: Promi
       <div className="card">
         <CardHeader title="Registry files" hint={`${fmt(total)} facilities match these filters.`} />
         <div className="flex flex-wrap gap-2">
-          <a className="btn btn-primary" href={`/api/export?format=csv&${query}`}>
+          <a className="btn btn-primary" href={`/api/export?format=xlsx&${query}`} title="One Excel file: a summary, then the facilities, services and validation sheets">
+            Excel workbook (.xlsx)
+          </a>
+          <a className="btn" href={`/api/export?format=csv&${query}`}>
             Facilities CSV
           </a>
           <a className="btn" href={`/api/export?format=geojson&${query}`}>
@@ -55,7 +58,8 @@ export default async function ExportPage({ searchParams }: { searchParams: Promi
           </a>
         </div>
         <p className="mt-3 text-xs text-muted">
-          <strong>Services</strong> has one row per facility service. <strong>Validation</strong> has the geo-check results only. The facilities files include the
+          The <strong>Excel workbook</strong> holds every facility matching the filters, whether or not it offers a climate-sensitive service, with the
+          facilities, services and validation tables as separate sheets. <strong>Services</strong> has one row per facility service. <strong>Validation</strong> has the geo-check results only. The facilities files include the
           original HFR coordinates and the corrected point side by side, with the confidence grade, ward check and any reviewer decision, so registry errors can
           be reported back to the Ministry of Health. The <strong>Climate-sensitive services</strong> filter above narrows any of these to facilities that offer
           the chosen services.

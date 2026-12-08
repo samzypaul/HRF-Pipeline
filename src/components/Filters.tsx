@@ -78,7 +78,8 @@ export function FilterBar({
             <option value="">Any</option>
             <option value="needs_review">Needs review (not high confidence)</option>
             <option value="pending_approval">Corrected point awaiting approval</option>
-            <option value="outside_ward">Outside its ward</option>
+            <option value="auto_corrected">HFR point replaced automatically</option>
+            <option value="outside_council">HFR point outside its council</option>            <option value="outside_ward">Outside its ward</option>
             <option value="missing_coords">Missing or unusable coordinates</option>
             <option value="no_match">No name match (OSM / Google)</option>
             <option value="shared_location">Shares its point with another facility</option>

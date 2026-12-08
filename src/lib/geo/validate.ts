@@ -513,13 +513,20 @@ export async function validateFacilities(codes: string[]): Promise<ValidateStats
         if (geocode) stats.geocoded++;
       }
 
-      // Last resort for a facility with no usable point: the centre of its HFR village (never a ward or council centre).
+      // Last resort when the HFR point is missing, outside its council or outside its ward and nothing replaced it:
+      // the centre of its HFR village, else a point inside its ward. grade() decides whether to use them.
       let villageStandIn: CandidatePoint | null = null;
-      if (!hfrPoint && !relocated && !geocode && designated && layers.wardCentroid) {
-        const v = designated;
-        if (!(await outsideCouncil(v.lat, v.lng))) villageStandIn = { source: "village_centroid", lat: v.lat, lng: v.lng, inWard: ward ? await inWardOf(v.lat, v.lng) : null, inVillage: true };
-        // A village found through its council has a ward the boundary file does not know, so the ward cannot veto it.
-        if (villageStandIn?.inWard === false && !designatedByCouncil) villageStandIn = null;
+      let wardStandIn: CandidatePoint | null = null;
+      if ((!hfrPoint || hfrOutsideCouncil || inWard === false) && !relocated && layers.wardCentroid) {
+        if (designated) {
+          const v = designated;
+          if (!(await outsideCouncil(v.lat, v.lng))) villageStandIn = { source: "village_centroid", lat: v.lat, lng: v.lng, inWard: ward ? await inWardOf(v.lat, v.lng) : null, inVillage: true };
+          // A village found through its council has a ward the boundary file does not know, so the ward cannot veto it.
+          if (villageStandIn?.inWard === false && !designatedByCouncil) villageStandIn = null;
+        }
+        if (!villageStandIn && ward && !(await outsideCouncil(ward.centroid.lat, ward.centroid.lng))) {
+          wardStandIn = { source: "ward_centroid", lat: ward.centroid.lat, lng: ward.centroid.lng, inWard: true, inVillage: null };
+        }
       }
 
       const review = reviews.get(f.facility_code) ?? null;
@@ -534,6 +541,7 @@ export async function validateFacilities(codes: string[]): Promise<ValidateStats
         relocation,
         geocode,
         villageCentroid: villageStandIn,
+        wardCentroid: wardStandIn,
         review: review ? { decision: review.decision, lat: review.lat, lng: review.lng } : null,
       });
 
@@ -579,6 +587,9 @@ export async function validateFacilities(codes: string[]): Promise<ValidateStats
         graded.notes.push(`The point is in village "${village.village}", which belongs to ward "${village.ward}", not the HFR ward`);
       }
       if (hfrOutsideCouncil) flags.push("outside_council");
+      if (inWard === false) flags.push("outside_ward");
+      // The pipeline replaced (or removed) a usable HFR point on its own; a manager can approve it later (pending_approval).
+      if (hfrPoint && graded.geocodeSource !== "hfr" && graded.geocodeSource !== "review") flags.push("auto_corrected");
       if (nearMatch?.weak) flags.push("weak_name_match");
       const sharedPoint = sharedCodes.has(f.facility_code);
       if (sharedPoint) flags.push("shared_point");
