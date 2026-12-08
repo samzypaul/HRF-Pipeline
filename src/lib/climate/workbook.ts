@@ -21,7 +21,8 @@ const cell = (v: unknown): string | number | null => {
   return String(v);
 };
 
-function addSheet(wb: ExcelJS.Workbook, name: string, sheet: Sheet) {
+/** One sheet with a styled, frozen, filterable header row. Also used by the registry workbook (/api/export?format=xlsx). */
+export function addSheet(wb: ExcelJS.Workbook, name: string, sheet: Sheet) {
   const ws = wb.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] });
   ws.columns = sheet.columns.map((key) => {
     const widest = sheet.rows.slice(0, 300).reduce((w, r: Row) => Math.max(w, String(cell(r[key]) ?? "").length), key.length);

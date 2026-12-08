@@ -1,10 +1,12 @@
 import { sql } from "drizzle-orm";
 import { q } from "@/lib/db/client";
-import { readFilters, whereFor } from "@/lib/data";
+import ExcelJS from "exceljs";
+import { readFilters, whereFor, type Filters } from "@/lib/data";
 import { SHARING_STATUS_SQL } from "@/lib/geo/shared";
+import { addSheet } from "@/lib/climate/workbook";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 180; // the Excel workbook holds the facilities, services and validation tables together
 
 const COLUMNS = [
   "facility_code",
@@ -119,12 +121,62 @@ function streamOf(parts: Iterable<string>): ReadableStream<Uint8Array> {
   });
 }
 
+const tableRows = (name: keyof typeof TABLES, filters: Filters) =>
+  q<Record<string, unknown>>(sql`${TABLES[name].select} WHERE ${whereFor(filters)} ${TABLES[name].order}`);
+
+const facilityRows = (filters: Filters) =>
+  q<Record<string, unknown>>(sql`
+    SELECT f.facility_code, f.name, f.common_name, f.facility_type, f.operating_status, f.registration_status,
+           f.ownership_category, f.ownership_authority, f.moh_authority, f.region_name, f.district_name, f.council_name,
+           f.ward_name, f.village_name, f.region_code, f.council_code, f.ward_code, f.date_opened, f.phone, f.phone_e164, f.website, f.hfr_lat, f.hfr_lng,
+           g.confidence, g.in_ward, g.distance_to_ward_m, g.match_source, g.name_score, g.geocode_source, g.geocode_score, ${SHARING_STATUS_SQL} AS location_sharing, g.shared_with AS shares_location_with, g.boundary_village, g.village_check,
+           g.final_lat, g.final_lng, g.sanity_flags, r.decision AS review_decision, g.notes,
+           (SELECT count(*)::int FROM facility_services s WHERE s.facility_code = f.facility_code) AS services_count,
+           (SELECT array_agg(s.category || ': ' || s.description ORDER BY s.category, s.description)
+              FROM facility_services s WHERE s.facility_code = f.facility_code) AS services
+    FROM facilities f
+    LEFT JOIN geo_validation g ON g.facility_code = f.facility_code
+    LEFT JOIN review_decisions r ON r.facility_code = f.facility_code
+    WHERE ${whereFor(filters)}
+    ORDER BY f.facility_code`);
+
+/** Every facility matching the filters (not only climate-sensitive ones): a summary, then the facilities, services and validation sheets. */
+async function registryWorkbook(filters: Filters): Promise<Buffer> {
+  const [facilities, services, validation] = await Promise.all([facilityRows(filters), tableRows("services", filters), tableRows("validation", filters)]);
+  const applied = Object.entries(filters).filter(([, v]) => v);
+  const summary = [
+    { item: "Generated", value: new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC" },
+    { item: "Filters", value: applied.length ? applied.map(([k, v]) => `${k} = ${v}`).join("; ") : "None (whole registry)" },
+    { item: "Facilities", value: facilities.length },
+    { item: "Facility service rows", value: services.length },
+    { item: "Validation rows", value: validation.length, note: "Facilities that have not been geo-checked yet have no validation row." },
+  ];
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "HFR Pipeline";
+  wb.created = new Date();
+  addSheet(wb, "Summary", { columns: ["item", "value", "note"], rows: summary });
+  addSheet(wb, "Facilities", { columns: [...COLUMNS], rows: facilities });
+  addSheet(wb, "Services", { columns: [...TABLES.services.columns], rows: services });
+  addSheet(wb, "Validation", { columns: [...TABLES.validation.columns], rows: validation });
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
 export async function GET(req: Request) {
   const url = new URL(req.url);
+  const filters = readFilters(url.searchParams);
+  if (url.searchParams.get("format") === "xlsx") {
+    const buffer = await registryWorkbook(filters);
+    return new Response(new Uint8Array(buffer), {
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": `attachment; filename="hfr-registry-${new Date().toISOString().slice(0, 10)}.xlsx"`,
+      },
+    });
+  }
   const tableParam = url.searchParams.get("table");
   const table = tableParam === "services" || tableParam === "validation" ? TABLES[tableParam] : null;
   if (table) {
-    const data = await q<Record<string, unknown>>(sql`${table.select} WHERE ${whereFor(readFilters(url.searchParams))} ${table.order}`);
+    const data = await tableRows(tableParam as keyof typeof TABLES, filters);
     const cols = table.columns as readonly string[];
     function* tableLines() {
       yield "﻿" + cols.join(",") + "\n";
@@ -138,20 +190,7 @@ export async function GET(req: Request) {
     });
   }
   const format = url.searchParams.get("format") === "geojson" ? "geojson" : "csv";
-  const rows = await q<Record<string, unknown>>(sql`
-    SELECT f.facility_code, f.name, f.common_name, f.facility_type, f.operating_status, f.registration_status,
-           f.ownership_category, f.ownership_authority, f.moh_authority, f.region_name, f.district_name, f.council_name,
-           f.ward_name, f.village_name, f.region_code, f.council_code, f.ward_code, f.date_opened, f.phone, f.phone_e164, f.website, f.hfr_lat, f.hfr_lng,
-           g.confidence, g.in_ward, g.distance_to_ward_m, g.match_source, g.name_score, g.geocode_source, g.geocode_score, ${SHARING_STATUS_SQL} AS location_sharing, g.shared_with AS shares_location_with, g.boundary_village, g.village_check,
-           g.final_lat, g.final_lng, g.sanity_flags, r.decision AS review_decision, g.notes,
-           (SELECT count(*)::int FROM facility_services s WHERE s.facility_code = f.facility_code) AS services_count,
-           (SELECT array_agg(s.category || ': ' || s.description ORDER BY s.category, s.description)
-              FROM facility_services s WHERE s.facility_code = f.facility_code) AS services
-    FROM facilities f
-    LEFT JOIN geo_validation g ON g.facility_code = f.facility_code
-    LEFT JOIN review_decisions r ON r.facility_code = f.facility_code
-    WHERE ${whereFor(readFilters(url.searchParams))}
-    ORDER BY f.facility_code`);
+  const rows = await facilityRows(filters);
   const stamp = new Date().toISOString().slice(0, 10);
 
   if (format === "geojson") {
