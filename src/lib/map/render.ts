@@ -37,15 +37,18 @@ const SEP = " · ";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-/** Ward polygons of the HFR wards under a council (admin_units level 4, then the crosswalk). */
+/**
+ * Ward polygons of the HFR wards under a council (admin_units level 4, then the crosswalk). Several HFR wards split since the
+ * boundary file was made can point at the same polygon, so each polygon is returned once.
+ */
 const wardsOfCouncil = (council: string) => sql`
-  SELECT wb.name, wb.geom FROM admin_units au
+  SELECT DISTINCT ON (wb.id) wb.name, wb.geom FROM admin_units au
   JOIN ward_crosswalk cw ON cw.ward_code = au.code JOIN ward_boundaries wb ON wb.id = cw.boundary_id
   WHERE au.level = 4 AND au.parent_code = ${council}`;
 
-/** Ward polygons of the HFR wards under a region (region, district, council, ward). */
+/** Ward polygons of the HFR wards under a region (region, district, council, ward), each polygon once. */
 const wardsOfRegion = (region: string) => sql`
-  SELECT wb.name, wb.geom FROM admin_units r
+  SELECT DISTINCT ON (wb.id) wb.name, wb.geom FROM admin_units r
   JOIN admin_units d ON d.parent_code = r.code AND d.level = 2
   JOIN admin_units c ON c.parent_code = d.code AND c.level = 3
   JOIN admin_units au ON au.parent_code = c.code AND au.level = 4
@@ -149,19 +152,24 @@ export async function renderMapSvg(f: Filters, style: MapStyle = "quality"): Pro
   const [outline] = await q<{ g: string }>(sql`SELECT ST_AsGeoJSON(ST_SimplifyPreserveTopology(${area.geom}, ${tol}), 5) g`);
   // Inner boundaries are clipped to the area, so nothing is drawn outside the selected polygon.
   // For the coverage map, each inner area also gets the number of matching facilities whose point is inside it.
+  // Counting uses the full-detail clipped shapes, cut into small pieces (ST_Subdivide) so the point tests stay fast, and each
+  // facility is given to exactly one area (DISTINCT ON), so a point on a shared border is never counted twice or missed.
+  // The simplified shapes are only for drawing.
   const inner = await q<{ name: string | null; g: string; lx: number; ly: number; n: number }>(sql`
     WITH a AS (SELECT ${area.geom} AS g),
     c AS MATERIALIZED (
-      SELECT i.name, ST_SimplifyPreserveTopology(ST_CollectionExtract(ST_Intersection(i.geom, a.g), 3), ${tol}) geom
+      SELECT row_number() OVER () id, i.name, ST_CollectionExtract(ST_Intersection(i.geom, a.g), 3) geom
       FROM (${area.inner}) i, a WHERE ST_Intersects(i.geom, a.g)),
+    s AS MATERIALIZED (SELECT id, ST_Subdivide(geom, 128) g FROM c WHERE ${coverage ? sql`true` : sql`false`}),
     p AS MATERIALIZED (
-      SELECT ST_SetSRID(ST_MakePoint(${POINT_LNG}, ${POINT_LAT}), 4326) pt
+      SELECT row_number() OVER () pid, ST_SetSRID(ST_MakePoint(${POINT_LNG}, ${POINT_LAT}), 4326) pt
       FROM facilities f LEFT JOIN geo_validation g ON g.facility_code = f.facility_code
-      WHERE ${coverage ? sql`${whereFor(f)} AND ${POINT_LAT} IS NOT NULL` : sql`false`})
-    -- Counted against the simplified shapes (about a pixel of detail): exact enough for shading and far faster than the full boundaries.
-    SELECT c.name, ST_AsGeoJSON(c.geom, 5) g, ST_X(ST_PointOnSurface(c.geom)) lx, ST_Y(ST_PointOnSurface(c.geom)) ly,
-           (SELECT count(*) FROM p WHERE c.geom && p.pt AND ST_Intersects(c.geom, p.pt))::int n
-    FROM c WHERE NOT ST_IsEmpty(c.geom)`);
+      WHERE ${coverage ? sql`${whereFor(f)} AND ${POINT_LAT} IS NOT NULL` : sql`false`}),
+    hit AS (SELECT DISTINCT ON (p.pid) p.pid, s.id FROM p JOIN s ON s.g && p.pt AND ST_Intersects(s.g, p.pt) ORDER BY p.pid, s.id),
+    cnt AS (SELECT id, count(*)::int n FROM hit GROUP BY id)
+    SELECT c.name, ST_AsGeoJSON(d.geom, 5) g, ST_X(ST_PointOnSurface(d.geom)) lx, ST_Y(ST_PointOnSurface(d.geom)) ly, coalesce(cnt.n, 0) n
+    FROM c CROSS JOIN LATERAL (SELECT ST_SimplifyPreserveTopology(c.geom, ${tol}) geom) d LEFT JOIN cnt ON cnt.id = c.id
+    WHERE NOT ST_IsEmpty(d.geom)`);
   const points = await q<{ lat: number; lng: number; confidence: string | null; inside: boolean }>(sql`
     WITH a AS (SELECT ${area.geom} AS g)
     SELECT ${POINT_LAT} lat, ${POINT_LNG} lng, g.confidence,
@@ -230,6 +238,8 @@ export async function renderMapSvg(f: Filters, style: MapStyle = "quality"): Pro
   };
   const swatchBox = (color: string) => (x: number) => `<rect x="${x}" y="${STRIP_Y - 11}" width="22" height="22" fill="${color}" stroke="#9ca3af"/>`;
   const coverageLegend = () => {
+    const dot = (x: number) => `<circle cx="${x + 11}" cy="${STRIP_Y}" r="5" fill="#191919"/>`;
+    if (inner.length === 0) return key(dot, "Health facility");
     const heading = `Facilities per ${area.innerKind.replace(/s$/, "")}:`;
     const out = [`<text x="${lx}" y="${STRIP_Y + 6}" class="leg" font-weight="bold">${esc(heading)}</text>`];
     lx += heading.length * 11 + 20;
@@ -249,7 +259,12 @@ export async function renderMapSvg(f: Filters, style: MapStyle = "quality"): Pro
     ? [
         `${shown.length.toLocaleString("en-US")} facilities`,
         filterSummary(f),
-        noFacility ? `${noFacility.toLocaleString("en-US")} of ${inner.length.toLocaleString("en-US")} ${area.innerKind} with no facility` : `every ${area.innerKind.replace(/s$/, "")} has at least one facility`,
+        // With no inner boundaries loaded there is nothing to judge coverage by, so say that rather than claim full coverage.
+        inner.length === 0
+          ? `no ${area.innerKind.replace(/s$/, "")} boundaries loaded for this area`
+          : noFacility
+            ? `${noFacility.toLocaleString("en-US")} of ${inner.length.toLocaleString("en-US")} ${area.innerKind} with no facility`
+            : `every ${area.innerKind.replace(/s$/, "")} has at least one facility`,
       ]
         .filter(Boolean)
         .join(SEP)

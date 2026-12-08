@@ -182,7 +182,8 @@ const externalRows = (filters: Filters) =>
            g.final_lat AS latitude, g.final_lng AS longitude,
            CASE WHEN g.final_lat IS NULL THEN NULL
                 WHEN g.geocode_source = 'village_centroid' THEN 'village centre'
-                WHEN g.geocode_source IN ('ward_centroid', 'council_centroid') THEN 'ward centre'
+                WHEN g.geocode_source = 'ward_centroid' THEN 'ward centre'
+                WHEN g.geocode_source = 'council_centroid' THEN 'council centre'
                 ELSE 'facility' END AS location_precision,
            CASE WHEN g.final_lat IS NULL THEN NULL ELSE g.confidence END AS location_confidence,
            (SELECT count(*)::int FROM facility_services s WHERE s.facility_code = f.facility_code) AS services_count,
@@ -213,7 +214,7 @@ async function registryWorkbook(filters: Filters, external: boolean): Promise<Bu
         { item: "Facilities", value: facilities.length },
         { item: "Facilities with coordinates", value: located },
         { item: "Coordinates", value: "WGS 84 (EPSG:4326), decimal degrees. Blank where no verified location is available yet." },
-        { item: "location_precision", value: "facility = at the facility; village centre / ward centre = an approximate location for the area" },
+        { item: "location_precision", value: "facility = at the facility; village centre / ward centre / council centre = an approximate location for that area (coarsest last)" },
         { item: "location_confidence", value: "high, medium or low: how certain the location is" },
       ],
     });
