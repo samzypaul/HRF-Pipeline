@@ -16,8 +16,10 @@ const LABELS: Record<string, string> = { high: "High confidence", medium: "Mediu
 const W = 1600;
 const H = 1200;
 /** The map panel; the legend and scale bar sit in a strip below it so they never cover the area. */
-const MAP = { x: 40, y: 120, w: W - 80, h: H - 270 };
+const MAP = { x: 40, y: 120, w: W - 80, h: H - 310 };
 const STRIP_Y = MAP.y + MAP.h + 45;
+/** The scale bar has its own row under the legend, so a long legend never runs into it. */
+const SCALE_Y = STRIP_Y + 60;
 
 type Geo = { type: "Polygon"; coordinates: number[][][] } | { type: "MultiPolygon"; coordinates: number[][][][] };
 
@@ -30,15 +32,18 @@ interface Area {
   innerKind: string;
 }
 
+/** Separator between subtitle parts (a middle dot, written as an escape so the file stays plain ASCII). */
+const SEP = " · ";
+
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-/** Ward polygons of the HFR wards under a council (admin_units level 4 → crosswalk). */
+/** Ward polygons of the HFR wards under a council (admin_units level 4, then the crosswalk). */
 const wardsOfCouncil = (council: string) => sql`
   SELECT wb.name, wb.geom FROM admin_units au
   JOIN ward_crosswalk cw ON cw.ward_code = au.code JOIN ward_boundaries wb ON wb.id = cw.boundary_id
   WHERE au.level = 4 AND au.parent_code = ${council}`;
 
-/** Ward polygons of the HFR wards under a region (region → district → council → ward). */
+/** Ward polygons of the HFR wards under a region (region, district, council, ward). */
 const wardsOfRegion = (region: string) => sql`
   SELECT wb.name, wb.geom FROM admin_units r
   JOIN admin_units d ON d.parent_code = r.code AND d.level = 2
@@ -107,10 +112,30 @@ function filterSummary(f: Filters): string {
   if (f.climate) parts.push(`climate services: ${f.climate}`);
   if (f.issue) parts.push(`issue: ${f.issue.replace(/_/g, " ")}`);
   if (f.q) parts.push(`search: "${f.q}"`);
-  return parts.join(" · ");
+  return parts.join(SEP);
 }
 
-export async function renderMapSvg(f: Filters): Promise<{ svg: string; filename: string } | null> {
+/**
+ * quality: every point coloured by how sure the pipeline is of its location (for the data team).
+ * coverage: each inner area shaded by how many facilities it has, with the facilities as small dots (for decision makers).
+ */
+export type MapStyle = "quality" | "coverage";
+
+/** One-hue sequential ramp, light (few) to dark (many); areas with no facility stay white so gaps stand out. */
+const COVERAGE_RAMP = ["#cce3fd", "#84b9f3", "#338ced", "#2370cd", "#0f4a96"];
+const NO_FACILITY = "#ffffff";
+
+/** Up to five classes from the quintiles of the non-zero counts, as inclusive [from, to] ranges with their colour. */
+export function coverageClasses(counts: number[]): { from: number; to: number; color: string }[] {
+  const nz = counts.filter((n) => n > 0).sort((a, b) => a - b);
+  if (nz.length === 0) return [];
+  const uppers = [...new Set([0.2, 0.4, 0.6, 0.8].map((p) => nz[Math.min(nz.length - 1, Math.floor(p * nz.length))]).concat(nz[nz.length - 1]))];
+  const ramp = uppers.length === 1 ? [COVERAGE_RAMP[2]] : uppers.map((_, i) => COVERAGE_RAMP[Math.round((i * (COVERAGE_RAMP.length - 1)) / (uppers.length - 1))]);
+  return uppers.map((to, i) => ({ from: i === 0 ? 1 : uppers[i - 1] + 1, to, color: ramp[i] }));
+}
+
+export async function renderMapSvg(f: Filters, style: MapStyle = "quality"): Promise<{ svg: string; filename: string } | null> {
+  const coverage = style === "coverage";
   const area = await resolveArea(f);
   if (!area) return null;
 
@@ -123,11 +148,20 @@ export async function renderMapSvg(f: Filters): Promise<{ svg: string; filename:
 
   const [outline] = await q<{ g: string }>(sql`SELECT ST_AsGeoJSON(ST_SimplifyPreserveTopology(${area.geom}, ${tol}), 5) g`);
   // Inner boundaries are clipped to the area, so nothing is drawn outside the selected polygon.
-  const inner = await q<{ name: string | null; g: string; lx: number; ly: number }>(sql`
+  // For the coverage map, each inner area also gets the number of matching facilities whose point is inside it.
+  const inner = await q<{ name: string | null; g: string; lx: number; ly: number; n: number }>(sql`
     WITH a AS (SELECT ${area.geom} AS g),
-    c AS (SELECT i.name, ST_CollectionExtract(ST_Intersection(i.geom, a.g), 3) geom FROM (${area.inner}) i, a WHERE ST_Intersects(i.geom, a.g))
-    SELECT name, ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, ${tol}), 5) g, ST_X(ST_PointOnSurface(geom)) lx, ST_Y(ST_PointOnSurface(geom)) ly
-    FROM c WHERE NOT ST_IsEmpty(geom)`);
+    c AS MATERIALIZED (
+      SELECT i.name, ST_SimplifyPreserveTopology(ST_CollectionExtract(ST_Intersection(i.geom, a.g), 3), ${tol}) geom
+      FROM (${area.inner}) i, a WHERE ST_Intersects(i.geom, a.g)),
+    p AS MATERIALIZED (
+      SELECT ST_SetSRID(ST_MakePoint(${POINT_LNG}, ${POINT_LAT}), 4326) pt
+      FROM facilities f LEFT JOIN geo_validation g ON g.facility_code = f.facility_code
+      WHERE ${coverage ? sql`${whereFor(f)} AND ${POINT_LAT} IS NOT NULL` : sql`false`})
+    -- Counted against the simplified shapes (about a pixel of detail): exact enough for shading and far faster than the full boundaries.
+    SELECT c.name, ST_AsGeoJSON(c.geom, 5) g, ST_X(ST_PointOnSurface(c.geom)) lx, ST_Y(ST_PointOnSurface(c.geom)) ly,
+           (SELECT count(*) FROM p WHERE c.geom && p.pt AND ST_Intersects(c.geom, p.pt))::int n
+    FROM c WHERE NOT ST_IsEmpty(c.geom)`);
   const points = await q<{ lat: number; lng: number; confidence: string | null; inside: boolean }>(sql`
     WITH a AS (SELECT ${area.geom} AS g)
     SELECT ${POINT_LAT} lat, ${POINT_LNG} lng, g.confidence,
@@ -157,13 +191,18 @@ export async function renderMapSvg(f: Filters): Promise<{ svg: string; filename:
   const hidden = points.length - shown.length;
   const counts: Record<string, number> = { high: 0, medium: 0, low: 0, unchecked: 0 };
   for (const p of shown) counts[p.confidence ?? "unchecked"] = (counts[p.confidence ?? "unchecked"] ?? 0) + 1;
-  const r = shown.length < 200 ? 7 : shown.length < 2000 ? 4.5 : shown.length < 8000 ? 3 : 2;
+  // Coverage dots are smaller and neutral: the shading carries the message, the dots show where the facilities are.
+  const r = (shown.length < 200 ? 7 : shown.length < 2000 ? 4.5 : shown.length < 8000 ? 3 : 2) * (coverage ? 0.7 : 1);
   // Low confidence on top, so problem points are never hidden under good ones.
   const order = ["high", "medium", "unchecked", "low"];
   const dots = [...shown]
     .sort((a, b) => order.indexOf(a.confidence ?? "unchecked") - order.indexOf(b.confidence ?? "unchecked"))
-    .map((p) => `<circle cx="${px(p.lng).toFixed(1)}" cy="${py(p.lat).toFixed(1)}" r="${r}" fill="${COLORS[p.confidence ?? "unchecked"]}"/>`)
+    .map((p) => `<circle cx="${px(p.lng).toFixed(1)}" cy="${py(p.lat).toFixed(1)}" r="${r}" fill="${coverage ? "#191919" : COLORS[p.confidence ?? "unchecked"]}"/>`)
     .join("");
+
+  const classes = coverage ? coverageClasses(inner.map((i) => i.n)) : [];
+  const fillOf = (n: number) => (n === 0 ? NO_FACILITY : (classes.find((c) => n >= c.from && n <= c.to)?.color ?? COVERAGE_RAMP[COVERAGE_RAMP.length - 1]));
+  const noFacility = inner.filter((i) => i.n === 0).length;
 
   const labels =
     inner.length <= 30
@@ -180,21 +219,41 @@ export async function renderMapSvg(f: Filters): Promise<{ svg: string; filename:
   const km = [1, 2, 5, 10].map((m) => m * mag).reduce((best, v) => (Math.abs(v - target) < Math.abs(best - target) ? v : best));
   const barW = km / kmPerPx;
   const sx = MAP.x + MAP.w - barW - 20;
-  const sy = STRIP_Y;
+  const sy = SCALE_Y;
 
   // One row of legend keys, left to right, in the strip under the map.
-  const legendRows = Object.keys(LABELS).filter((c) => counts[c] > 0);
   let lx = MAP.x;
-  const legend = legendRows
-    .map((c) => {
-      const text = `${LABELS[c]} (${counts[c].toLocaleString("en-US")})`;
-      const item = `<circle cx="${lx + 9}" cy="${STRIP_Y - 1}" r="9" fill="${COLORS[c]}"/><text x="${lx + 26}" y="${STRIP_Y + 6}" class="leg">${text}</text>`;
-      lx += 26 + text.length * 10.5 + 34;
-      return item;
-    })
-    .join("");
+  const key = (swatch: (x: number) => string, text: string) => {
+    const item = swatch(lx) + `<text x="${lx + 30}" y="${STRIP_Y + 6}" class="leg">${esc(text)}</text>`;
+    lx += 30 + text.length * 10.5 + 30;
+    return item;
+  };
+  const swatchBox = (color: string) => (x: number) => `<rect x="${x}" y="${STRIP_Y - 11}" width="22" height="22" fill="${color}" stroke="#9ca3af"/>`;
+  const coverageLegend = () => {
+    const heading = `Facilities per ${area.innerKind.replace(/s$/, "")}:`;
+    const out = [`<text x="${lx}" y="${STRIP_Y + 6}" class="leg" font-weight="bold">${esc(heading)}</text>`];
+    lx += heading.length * 11 + 20;
+    if (noFacility) out.push(key(swatchBox(NO_FACILITY), "None"));
+    for (const c of classes) out.push(key(swatchBox(c.color), c.from === c.to ? `${c.from}` : `${c.from}–${c.to}`));
+    out.push(key((x) => `<circle cx="${x + 11}" cy="${STRIP_Y}" r="5" fill="#191919"/>`, "Health facility"));
+    return out.join("");
+  };
+  const legend = coverage
+    ? coverageLegend()
+    : Object.keys(LABELS)
+        .filter((c) => counts[c] > 0)
+        .map((c) => key((x) => `<circle cx="${x + 9}" cy="${STRIP_Y - 1}" r="9" fill="${COLORS[c]}"/>`, `${LABELS[c]} (${counts[c].toLocaleString("en-US")})`))
+        .join("");
 
-  const sub = [`${shown.length.toLocaleString("en-US")} facilities`, filterSummary(f), `boundaries: ${area.innerKind}`].filter(Boolean).join(" · ");
+  const sub = coverage
+    ? [
+        `${shown.length.toLocaleString("en-US")} facilities`,
+        filterSummary(f),
+        noFacility ? `${noFacility.toLocaleString("en-US")} of ${inner.length.toLocaleString("en-US")} ${area.innerKind} with no facility` : `every ${area.innerKind.replace(/s$/, "")} has at least one facility`,
+      ]
+        .filter(Boolean)
+        .join(SEP)
+    : [`${shown.length.toLocaleString("en-US")} facilities`, filterSummary(f), `boundaries: ${area.innerKind}`].filter(Boolean).join(SEP);
   const foot = [
     `Source: Health Facility Registry (HFR), corrected locations from the HFR pipeline. Generated ${new Date().toISOString().slice(0, 10)}.`,
     hidden ? `${hidden.toLocaleString("en-US")} matching facilit${hidden === 1 ? "y has its point" : "ies have their points"} outside this area and ${hidden === 1 ? "is" : "are"} not shown.` : "",
@@ -208,10 +267,15 @@ export async function renderMapSvg(f: Filters): Promise<{ svg: string; filename:
   .leg{font-size:20px;fill:#1f2937}
 </style>
 <rect width="${W}" height="${H}" fill="#ffffff"/>
-<text x="${MAP.x}" y="58" font-size="38" font-weight="bold" fill="#111827">Health facilities: ${esc(area.title)}</text>
+<text x="${MAP.x}" y="58" font-size="38" font-weight="bold" fill="#111827">${coverage ? "Health facility coverage" : "Health facilities"}: ${esc(area.title)}</text>
 <text x="${MAP.x}" y="95" font-size="22" fill="#4b5563">${esc(sub)}</text>
-<path d="${path(outline.g)}" fill="#f3f4f6" stroke="none" fill-rule="evenodd"/>
-<g fill="none" stroke="#9ca3af" stroke-width="1">${inner.map((i) => `<path d="${path(i.g)}"/>`).join("")}</g>
+<path d="${path(outline.g)}" fill="${coverage ? NO_FACILITY : "#f3f4f6"}" stroke="none" fill-rule="evenodd"/>
+${
+  coverage
+    ? `<g stroke="#ffffff" stroke-width="1.5">${inner.map((i) => `<path d="${path(i.g)}" fill="${fillOf(i.n)}" fill-rule="evenodd"/>`).join("")}</g>
+<g fill="none" stroke="#9ca3af" stroke-width="0.8">${inner.filter((i) => i.n === 0).map((i) => `<path d="${path(i.g)}"/>`).join("")}</g>`
+    : `<g fill="none" stroke="#9ca3af" stroke-width="1">${inner.map((i) => `<path d="${path(i.g)}"/>`).join("")}</g>`
+}
 <path d="${path(outline.g)}" fill="none" stroke="#111827" stroke-width="2.5" fill-rule="evenodd"/>
 <g stroke="#ffffff" stroke-width="${r > 3 ? 1.2 : 0.5}">${dots}</g>
 ${labels}
@@ -229,5 +293,5 @@ ${legend}
 </svg>`;
 
   const slug = area.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  return { svg, filename: `facility-map-${slug}-${new Date().toISOString().slice(0, 10)}` };
+  return { svg, filename: `facility-${coverage ? "coverage" : "map"}-${slug}-${new Date().toISOString().slice(0, 10)}` };
 }
