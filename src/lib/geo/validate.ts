@@ -11,7 +11,7 @@ import { combineWardChecks, wardNameCheck, type WardNameCheck } from "./maptiler
 import { acrossProviders, byScoreDesc, forwardSearch, resolveProviders, reverseNames, type ActiveProvider } from "./provider";
 import { getSettings } from "../settings";
 import type { SatelliteStatus } from "./satellite";
-import { councilPolygon, pointInCouncilPolygon } from "./council";
+import { councilPolygon, pointInCouncilPolygon, pointInRegion } from "./council";
 import { pointInTanzania } from "./country";
 import {
   checkVillage,
@@ -517,14 +517,16 @@ export async function validateFacilities(codes: string[]): Promise<ValidateStats
       // the centre of its HFR village, else a point inside its ward. grade() decides whether to use them.
       let villageStandIn: CandidatePoint | null = null;
       let wardStandIn: CandidatePoint | null = null;
+      // Inside the council, or (for a council HFR has not caught up with since a split) inside the same region.
+      const standInAllowed = async (lat: number, lng: number) => !(await outsideCouncil(lat, lng)) || (await pointInRegion(f.region_name, lat, lng)) === true;
       if ((!hfrPoint || hfrOutsideCouncil || inWard === false) && !relocated && layers.wardCentroid) {
         if (designated) {
           const v = designated;
-          if (!(await outsideCouncil(v.lat, v.lng))) villageStandIn = { source: "village_centroid", lat: v.lat, lng: v.lng, inWard: ward ? await inWardOf(v.lat, v.lng) : null, inVillage: true };
+          if (await standInAllowed(v.lat, v.lng)) villageStandIn = { source: "village_centroid", lat: v.lat, lng: v.lng, inWard: ward ? await inWardOf(v.lat, v.lng) : null, inVillage: true };
           // A village found through its council has a ward the boundary file does not know, so the ward cannot veto it.
           if (villageStandIn?.inWard === false && !designatedByCouncil) villageStandIn = null;
         }
-        if (!villageStandIn && ward && !(await outsideCouncil(ward.centroid.lat, ward.centroid.lng))) {
+        if (!villageStandIn && ward && (await standInAllowed(ward.centroid.lat, ward.centroid.lng))) {
           wardStandIn = { source: "ward_centroid", lat: ward.centroid.lat, lng: ward.centroid.lng, inWard: true, inVillage: null };
         }
       }

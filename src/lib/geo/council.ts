@@ -63,6 +63,32 @@ export async function councilPolygon(council: string | null, region: string | nu
   return out;
 }
 
+const regionIds = new Map<string, Promise<number[]>>();
+
+/**
+ * Is the point inside (or within the edge tolerance of) one of the region's council polygons? Null when the region has none.
+ * Used for stand-ins: HFR still files some wards under the council they were split from (Kigamboni under Temeke MC),
+ * so a ward or village centre in the right region is accepted even when it is outside the HFR council's polygon.
+ */
+export async function pointInRegion(region: string | null, lat: number, lng: number): Promise<boolean | null> {
+  const key = normAdmin(region);
+  if (!key) return null;
+  let pending = regionIds.get(key);
+  if (!pending) {
+    pending = q<{ id: number; region_name: string | null }>(sql`SELECT id, region_name FROM council_boundaries`).then((rows) =>
+      rows.filter((r) => normAdmin(r.region_name) === key).map((r) => r.id),
+    );
+    regionIds.set(key, pending);
+    pending.catch(() => regionIds.delete(key));
+  }
+  const ids = await pending;
+  if (ids.length === 0) return null;
+  const [r] = await q<{ inside: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM council_boundaries WHERE id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
+      AND ST_DWithin(geom::geography, ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326)::geography, ${COUNCIL_EDGE_TOLERANCE_M})) AS inside`);
+  return !!r?.inside;
+}
+
 /** Is the point inside (or within the edge tolerance of) the council polygon? */
 export async function pointInCouncilPolygon(id: number, lat: number, lng: number): Promise<boolean> {
   const [r] = await q<{ inside: boolean }>(sql`

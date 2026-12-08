@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { sql } from "drizzle-orm";
 import { q } from "@/lib/db/client";
-import { readFilters, whereFor } from "@/lib/data";
+import { POINT_LAT, POINT_LNG, readFilters, whereFor } from "@/lib/data";
 
 export const dynamic = "force-dynamic";
 
@@ -30,11 +30,11 @@ function dictionary() {
 async function build(filters: ReturnType<typeof readFilters>): Promise<string> {
   const rows = await q<{ c: string; n: string; t: string | null; conf: string | null; lat: number; lng: number; src: string; ward: string | null; village: string | null; council: string | null; region: string | null }>(sql`
     SELECT f.facility_code c, f.name n, f.facility_type t, g.confidence conf,
-           coalesce(g.final_lat, f.hfr_lat) lat, coalesce(g.final_lng, f.hfr_lng) lng,
+           ${POINT_LAT} lat, ${POINT_LNG} lng,
            coalesce(g.geocode_source, 'hfr') src,
            f.ward_name ward, f.village_name village, f.council_name council, f.region_name region
     FROM facilities f LEFT JOIN geo_validation g ON g.facility_code = f.facility_code
-    WHERE ${whereFor(filters)} AND coalesce(g.final_lat, f.hfr_lat) IS NOT NULL`);
+    WHERE ${whereFor(filters)} AND ${POINT_LAT} IS NOT NULL`);
   const wards = dictionary();
   const villages = dictionary();
   const councils = dictionary();

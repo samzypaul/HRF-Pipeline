@@ -23,6 +23,14 @@ export function readFilters(sp: Record<string, string | string[] | undefined> | 
 }
 
 /**
+ * The point to show and serve for a facility (aliases f and g). The HFR coordinates are used only while the facility has not been
+ * checked; once it has, the pipeline's decision stands, including "no point" for an HFR point it rejected (unusable, or outside its
+ * council with no stand-in), so a rejected point never reappears on maps, exports or the API.
+ */
+export const POINT_LAT = sql`(CASE WHEN g.facility_code IS NULL THEN f.hfr_lat ELSE g.final_lat END)`;
+export const POINT_LNG = sql`(CASE WHEN g.facility_code IS NULL THEN f.hfr_lng ELSE g.final_lng END)`;
+
+/**
  * A corrected point nobody has approved yet: the pipeline chose a point that differs from the HFR one
  * (geocoder, name match, swap fix, or a village / ward centre stand-in) and no reviewer decision exists. The corrected point is
  * already in use everywhere; approving it only records that a manager accepts it. Uses aliases f and g.

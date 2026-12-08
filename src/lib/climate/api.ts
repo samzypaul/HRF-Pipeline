@@ -1,5 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
 import { q } from "../db/client";
+import { POINT_LAT, POINT_LNG } from "../data";
 import { SERVICES, SERVICE_BY_CODE, TIERS, type Tier } from "./catalogue";
 
 export type Lang = "en" | "sw";
@@ -92,7 +93,7 @@ export function parseFacilityQuery(sp: URLSearchParams): Parsed<FacilityQuery> {
  * same point as another facility after geocoding (the pipeline's `shared_after_geocoding` tag; at least one of them is on the wrong spot).
  * Applies to every endpoint, so lists, single facilities and the counts agree.
  */
-const ELIGIBLE = sql`f.removed_at IS NULL AND f.operating_status ILIKE 'operating' AND coalesce(g.final_lat, f.hfr_lat) IS NOT NULL
+const ELIGIBLE = sql`f.removed_at IS NULL AND f.operating_status ILIKE 'operating' AND ${POINT_LAT} IS NOT NULL
   AND EXISTS (SELECT 1 FROM facility_climate_services cs0 WHERE cs0.facility_code = f.facility_code AND cs0.tier <= 2)
   AND NOT ('shared_after_geocoding' = ANY(coalesce(g.sanity_flags, ARRAY[]::text[])))`;
 
@@ -163,7 +164,7 @@ export function facilityView(r: FacilityRow, codes: string[], lang: Lang) {
 
 const SELECT = sql`
   f.facility_code, f.name, f.facility_type, f.ownership_category, f.region_code, f.region_name, f.district_name, f.council_code, f.council_name,
-  f.ward_name, f.village_name, coalesce(g.final_lat, f.hfr_lat) AS lat, coalesce(g.final_lng, f.hfr_lng) AS lng, g.confidence,
+  f.ward_name, f.village_name, ${POINT_LAT} AS lat, ${POINT_LNG} AS lng, g.confidence,
   coalesce(g.geocode_source, 'hfr') AS source, coalesce(f.phone_e164, f.phone) AS phone`;
 
 async function servicesFor(codes: string[]): Promise<Map<string, string[]>> {
@@ -190,8 +191,8 @@ export async function searchFacilities(query: FacilityQuery) {
     where.push(query.minConfidence === "high" ? sql`g.confidence = 'high'` : sql`g.confidence IN ('high', 'medium')`);
   }
   const distance = query.near
-    ? sql`6371 * acos(least(1, cos(radians(${query.near.lat})) * cos(radians(coalesce(g.final_lat, f.hfr_lat))) * cos(radians(coalesce(g.final_lng, f.hfr_lng)) - radians(${query.near.lng}))
-        + sin(radians(${query.near.lat})) * sin(radians(coalesce(g.final_lat, f.hfr_lat)))))`
+    ? sql`6371 * acos(least(1, cos(radians(${query.near.lat})) * cos(radians(${POINT_LAT})) * cos(radians(${POINT_LNG}) - radians(${query.near.lng}))
+        + sin(radians(${query.near.lat})) * sin(radians(${POINT_LAT}))))`
     : sql`NULL::double precision`;
   const rows = await q<FacilityRow>(sql`
     WITH base AS (
