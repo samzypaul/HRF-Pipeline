@@ -7,11 +7,14 @@ export const maxDuration = 60;
 
 /**
  * A static map of the facilities matching the filters, clipped to the selected ward, council or region.
- *   ?format=png (default) | svg   plus the usual filters (region, council, ward, type, confidence, climate, issue, q)
+ *   ?format=png (default) | svg
+ *   ?style=quality (default: points coloured by location confidence) | coverage (areas shaded by number of facilities)
+ *   plus the usual filters (region, council, ward, type, confidence, climate, issue, q)
  */
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const map = await renderMapSvg(readFilters(url.searchParams));
+  const style = url.searchParams.get("style") === "coverage" ? "coverage" : "quality";
+  const map = await renderMapSvg(readFilters(url.searchParams), style);
   if (!map) return Response.json({ error: "No boundary is loaded for the selected area" }, { status: 404 });
   if (url.searchParams.get("format") === "svg") {
     return new Response(map.svg, {

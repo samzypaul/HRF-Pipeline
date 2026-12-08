@@ -14,15 +14,32 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
     <div>
       <PageHeader title="Map" subtitle="Every facility at its corrected location, coloured by how sure the pipeline is." />
       <FilterBar filters={filters} regions={regions} types={types} showIssue />
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <a className="btn btn-primary" href={`/api/map?format=png&${query}`} title="The selected area only, with the points matching the filters">
-          Download map (PNG)
-        </a>
-        <a className="btn" href={`/api/map?format=svg&${query}`} title="Same map as a vector file, for reports and editing">
-          SVG
-        </a>
+      <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-muted">Coverage map</span>
+          <a
+            className="btn btn-primary"
+            href={`/api/map?style=coverage&format=png&${query}`}
+            title="For decision makers: each area shaded by how many health facilities it has, with the facilities as dots"
+          >
+            Download (PNG)
+          </a>
+          <a className="btn" href={`/api/map?style=coverage&format=svg&${query}`} title="Same map as a vector file, for reports and editing">
+            SVG
+          </a>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-muted">Data-quality map</span>
+          <a className="btn" href={`/api/map?style=quality&format=png&${query}`} title="For the data team: every facility coloured by how sure the pipeline is of its location">
+            Download (PNG)
+          </a>
+          <a className="btn" href={`/api/map?style=quality&format=svg&${query}`} title="Same map as a vector file, for reports and editing">
+            SVG
+          </a>
+        </div>
         <span className="text-xs text-muted">
-          Shows only the selected {filters.ward ? "ward" : filters.council ? "council" : filters.region ? "region" : "country"} with its inner boundaries, using the filters as applied.
+          Both show only the selected {filters.ward ? "ward" : filters.council ? "council" : filters.region ? "region" : "country"} with its inner boundaries, using the
+          filters as applied.
         </span>
       </div>
       <MapClient query={query} />

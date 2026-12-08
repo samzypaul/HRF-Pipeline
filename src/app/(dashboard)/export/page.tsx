@@ -20,6 +20,9 @@ export default async function ExportPage({ searchParams }: { searchParams: Promi
   const filters = readFilters(sp);
   const [{ total }, { regions, types }] = await Promise.all([listFacilities(filters, 1, 1), filterOptions()]);
   const query = new URLSearchParams(Object.entries(filters).filter(([, v]) => v) as [string, string][]).toString();
+  // Internal (default) or external: external files leave out the HFR coordinates, notes, flags and review details.
+  const external = sp.audience === "external";
+  const fileQuery = external ? `${query ? query + "&" : ""}audience=external` : query;
 
   // The climate dataset: the filters, minus the climate choice (which only narrows the services), then the climate-sensitive checks.
   const operatingOnly = sp.operating !== "0";
@@ -36,34 +39,63 @@ export default async function ExportPage({ searchParams }: { searchParams: Promi
   return (
     <div className="space-y-6">
       <PageHeader title="Export" subtitle="Download the registry, or the climate-sensitive facilities for the El Niño app." />
-      <FilterBar filters={filters} regions={regions} types={types} showIssue />
+      <FilterBar
+        filters={filters}
+        regions={regions}
+        types={types}
+        showIssue
+        extra={external ? <input type="hidden" name="audience" value="external" /> : null}
+      />
 
       <div className="card">
         <CardHeader title="Registry files" hint={`${fmt(total)} facilities match these filters.`} />
-        <div className="flex flex-wrap gap-2">
-          <a className="btn btn-primary" href={`/api/export?format=xlsx&${query}`} title="One Excel file: a summary, then the facilities, services and validation sheets">
-            Excel workbook (.xlsx)
+        <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-xs font-medium text-muted">Who is it for?</span>
+          <a className={`btn ${external ? "" : "btn-primary"}`} href={`?${query}`}>
+            Internal (team)
           </a>
-          <a className="btn" href={`/api/export?format=csv&${query}`}>
-            Facilities CSV
-          </a>
-          <a className="btn" href={`/api/export?format=geojson&${query}`}>
-            Facilities GeoJSON
-          </a>
-          <a className="btn" href={`/api/export?table=services&${query}`}>
-            Services CSV
-          </a>
-          <a className="btn" href={`/api/export?table=validation&${query}`}>
-            Validation CSV
+          <a className={`btn ${external ? "btn-primary" : ""}`} href={`?${query ? query + "&" : ""}audience=external`}>
+            External (stakeholders)
           </a>
         </div>
-        <p className="mt-3 text-xs text-muted">
-          The <strong>Excel workbook</strong> holds every facility matching the filters, whether or not it offers a climate-sensitive service, with the
-          facilities, services and validation tables as separate sheets. <strong>Services</strong> has one row per facility service. <strong>Validation</strong> has the geo-check results only. The facilities files include the
-          original HFR coordinates and the corrected point side by side, with the confidence grade, ward check and any reviewer decision, so registry errors can
-          be reported back to the Ministry of Health. The <strong>Climate-sensitive services</strong> filter above narrows any of these to facilities that offer
-          the chosen services.
-        </p>
+        <div className="flex flex-wrap gap-2">
+          <a
+            className="btn btn-primary"
+            href={`/api/export?format=xlsx&${fileQuery}`}
+            title={external ? "One Excel file: about, facilities and services" : "One Excel file: a summary, then the facilities, services and validation sheets"}
+          >
+            Excel workbook (.xlsx)
+          </a>
+          <a className="btn" href={`/api/export?format=csv&${fileQuery}`}>
+            Facilities CSV
+          </a>
+          <a className="btn" href={`/api/export?format=geojson&${fileQuery}`}>
+            Facilities GeoJSON
+          </a>
+          <a className="btn" href={`/api/export?table=services&${fileQuery}`}>
+            Services CSV
+          </a>
+          {!external && (
+            <a className="btn" href={`/api/export?table=validation&${fileQuery}`}>
+              Validation CSV
+            </a>
+          )}
+        </div>
+        {external ? (
+          <p className="mt-3 text-xs text-muted">
+            <strong>External files</strong> are safe to share outside the team: registry details, services and the <strong>final verified location</strong> only
+            (latitude, longitude, how precise it is and how confident). They leave out the original HFR coordinates, review notes, flags, reviewer decisions and
+            matching details. Facilities without a verified location yet are listed with blank coordinates.
+          </p>
+        ) : (
+          <p className="mt-3 text-xs text-muted">
+            The <strong>Excel workbook</strong> holds every facility matching the filters, whether or not it offers a climate-sensitive service, with the
+            facilities, services and validation tables as separate sheets. <strong>Services</strong> has one row per facility service. <strong>Validation</strong> has
+            the geo-check results only. The facilities files include the original HFR coordinates and the corrected point side by side, with the confidence grade,
+            ward check and any reviewer decision, so registry errors can be reported back to the Ministry of Health. The <strong>Climate-sensitive services</strong>{" "}
+            filter above narrows any of these to facilities that offer the chosen services.
+          </p>
+        )}
       </div>
 
       <form className="card" method="get" action="/api/export/climate">

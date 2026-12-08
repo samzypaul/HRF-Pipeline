@@ -140,20 +140,97 @@ const facilityRows = (filters: Filters) =>
     WHERE ${whereFor(filters)}
     ORDER BY f.facility_code`);
 
-/** Every facility matching the filters (not only climate-sensitive ones): a summary, then the facilities, services and validation sheets. */
-async function registryWorkbook(filters: Filters): Promise<Buffer> {
+/**
+ * The external (stakeholder) version: registry fields and the pipeline's final point only. No HFR raw coordinates, review
+ * notes, flags, decisions or matching internals. A facility without a final point (not checked yet, or its HFR point was
+ * rejected) is listed with blank coordinates.
+ */
+const EXTERNAL_COLUMNS = [
+  "facility_code",
+  "name",
+  "common_name",
+  "facility_type",
+  "operating_status",
+  "registration_status",
+  "ownership_category",
+  "ownership_authority",
+  "region",
+  "district",
+  "council",
+  "ward",
+  "village",
+  "region_code",
+  "council_code",
+  "ward_code",
+  "date_opened",
+  "phone",
+  "website",
+  "latitude",
+  "longitude",
+  "location_precision",
+  "location_confidence",
+  "services_count",
+  "services",
+] as const;
+
+const externalRows = (filters: Filters) =>
+  q<Record<string, unknown>>(sql`
+    SELECT f.facility_code, f.name, f.common_name, f.facility_type, f.operating_status, f.registration_status,
+           f.ownership_category, f.ownership_authority, f.region_name AS region, f.district_name AS district, f.council_name AS council,
+           f.ward_name AS ward, f.village_name AS village, f.region_code, f.council_code, f.ward_code, f.date_opened,
+           coalesce(f.phone_e164, f.phone) AS phone, f.website,
+           g.final_lat AS latitude, g.final_lng AS longitude,
+           CASE WHEN g.final_lat IS NULL THEN NULL
+                WHEN g.geocode_source = 'village_centroid' THEN 'village centre'
+                WHEN g.geocode_source = 'ward_centroid' THEN 'ward centre'
+                WHEN g.geocode_source = 'council_centroid' THEN 'council centre'
+                ELSE 'facility' END AS location_precision,
+           CASE WHEN g.final_lat IS NULL THEN NULL ELSE g.confidence END AS location_confidence,
+           (SELECT count(*)::int FROM facility_services s WHERE s.facility_code = f.facility_code) AS services_count,
+           (SELECT array_agg(s.category || ': ' || s.description ORDER BY s.category, s.description)
+              FROM facility_services s WHERE s.facility_code = f.facility_code) AS services
+    FROM facilities f
+    LEFT JOIN geo_validation g ON g.facility_code = f.facility_code
+    WHERE ${whereFor(filters)}
+    ORDER BY f.facility_code`);
+
+/**
+ * Every facility matching the filters (not only climate-sensitive ones). Internal: a summary, then the facilities, services and
+ * validation sheets. External: a short "about" sheet, then the clean facilities and services sheets.
+ */
+async function registryWorkbook(filters: Filters, external: boolean): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "HFR Pipeline";
+  wb.created = new Date();
+  const generated = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  if (external) {
+    const [facilities, services] = await Promise.all([externalRows(filters), tableRows("services", filters)]);
+    const located = facilities.filter((r) => r.latitude != null).length;
+    addSheet(wb, "About", {
+      columns: ["item", "value"],
+      rows: [
+        { item: "Dataset", value: "Health facilities from the Health Facility Registry (HFR), with verified locations" },
+        { item: "Generated", value: generated },
+        { item: "Facilities", value: facilities.length },
+        { item: "Facilities with coordinates", value: located },
+        { item: "Coordinates", value: "WGS 84 (EPSG:4326), decimal degrees. Blank where no verified location is available yet." },
+        { item: "location_precision", value: "facility = at the facility; village centre / ward centre / council centre = an approximate location for that area (coarsest last)" },
+        { item: "location_confidence", value: "high, medium or low: how certain the location is" },
+      ],
+    });
+    addSheet(wb, "Facilities", { columns: [...EXTERNAL_COLUMNS], rows: facilities });
+    addSheet(wb, "Services", { columns: [...TABLES.services.columns], rows: services });
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  }
   const [facilities, services, validation] = await Promise.all([facilityRows(filters), tableRows("services", filters), tableRows("validation", filters)]);
   const applied = Object.entries(filters).filter(([, v]) => v);
   const summary = [
-    { item: "Generated", value: new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC" },
+    { item: "Generated", value: generated },
     { item: "Filters", value: applied.length ? applied.map(([k, v]) => `${k} = ${v}`).join("; ") : "None (whole registry)" },
     { item: "Facilities", value: facilities.length },
     { item: "Facility service rows", value: services.length },
     { item: "Validation rows", value: validation.length, note: "Facilities that have not been geo-checked yet have no validation row." },
   ];
-  const wb = new ExcelJS.Workbook();
-  wb.creator = "HFR Pipeline";
-  wb.created = new Date();
   addSheet(wb, "Summary", { columns: ["item", "value", "note"], rows: summary });
   addSheet(wb, "Facilities", { columns: [...COLUMNS], rows: facilities });
   addSheet(wb, "Services", { columns: [...TABLES.services.columns], rows: services });
@@ -164,16 +241,20 @@ async function registryWorkbook(filters: Filters): Promise<Buffer> {
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const filters = readFilters(url.searchParams);
+  // audience=external: files to share outside the team (see EXTERNAL_COLUMNS); anything else is the full internal version.
+  const external = url.searchParams.get("audience") === "external";
+  const tag = external ? "-external" : "";
   if (url.searchParams.get("format") === "xlsx") {
-    const buffer = await registryWorkbook(filters);
+    const buffer = await registryWorkbook(filters, external);
     return new Response(new Uint8Array(buffer), {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Content-Disposition": `attachment; filename="hfr-registry-${new Date().toISOString().slice(0, 10)}.xlsx"`,
+        "Content-Disposition": `attachment; filename="hfr-registry${tag}-${new Date().toISOString().slice(0, 10)}.xlsx"`,
       },
     });
   }
   const tableParam = url.searchParams.get("table");
+  if (external && tableParam === "validation") return Response.json({ error: "The validation table is internal only" }, { status: 403 });
   const table = tableParam === "services" || tableParam === "validation" ? TABLES[tableParam] : null;
   if (table) {
     const data = await tableRows(tableParam as keyof typeof TABLES, filters);
@@ -185,12 +266,13 @@ export async function GET(req: Request) {
     return new Response(streamOf(tableLines()), {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="hfr-${tableParam}-${new Date().toISOString().slice(0, 10)}.csv"`,
+        "Content-Disposition": `attachment; filename="hfr-${tableParam}${tag}-${new Date().toISOString().slice(0, 10)}.csv"`,
       },
     });
   }
   const format = url.searchParams.get("format") === "geojson" ? "geojson" : "csv";
-  const rows = await facilityRows(filters);
+  const rows = external ? await externalRows(filters) : await facilityRows(filters);
+  const columns: readonly string[] = external ? EXTERNAL_COLUMNS : COLUMNS;
   const stamp = new Date().toISOString().slice(0, 10);
 
   if (format === "geojson") {
@@ -198,14 +280,23 @@ export async function GET(req: Request) {
       yield '{"type":"FeatureCollection","features":[';
       let first = true;
       for (const r of rows) {
-        // HFR coordinates only for facilities not checked yet (no grade); a point the pipeline rejected stays without geometry.
-        const checked = r.confidence != null;
-        const lat = (checked ? r.final_lat : r.hfr_lat) as number | null;
-        const lng = (checked ? r.final_lng : r.hfr_lng) as number | null;
+        let lat: number | null;
+        let lng: number | null;
+        let properties = r;
+        if (external) {
+          lat = r.latitude as number | null;
+          lng = r.longitude as number | null;
+          properties = Object.fromEntries(columns.filter((c) => c !== "latitude" && c !== "longitude").map((c) => [c, r[c]]));
+        } else {
+          // HFR coordinates only for facilities not checked yet (no grade); a point the pipeline rejected stays without geometry.
+          const checked = r.confidence != null;
+          lat = (checked ? r.final_lat : r.hfr_lat) as number | null;
+          lng = (checked ? r.final_lng : r.hfr_lng) as number | null;
+        }
         const feature = {
           type: "Feature",
           geometry: lat != null && lng != null ? { type: "Point", coordinates: [Number(lng), Number(lat)] } : null,
-          properties: r,
+          properties,
         };
         yield (first ? "" : ",") + JSON.stringify(feature);
         first = false;
@@ -215,18 +306,18 @@ export async function GET(req: Request) {
     return new Response(streamOf(parts()), {
       headers: {
         "Content-Type": "application/geo+json",
-        "Content-Disposition": `attachment; filename="hfr-facilities-${stamp}.geojson"`,
+        "Content-Disposition": `attachment; filename="hfr-facilities${tag}-${stamp}.geojson"`,
       },
     });
   }
   function* lines() {
-    yield "\uFEFF" + COLUMNS.join(",") + "\n";
-    for (const r of rows) yield COLUMNS.map((c) => csvCell(r[c])).join(",") + "\n";
+    yield "\uFEFF" + columns.join(",") + "\n";
+    for (const r of rows) yield columns.map((c) => csvCell(r[c])).join(",") + "\n";
   }
   return new Response(streamOf(lines()), {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="hfr-facilities-${stamp}.csv"`,
+      "Content-Disposition": `attachment; filename="hfr-facilities${tag}-${stamp}.csv"`,
     },
   });
 }
